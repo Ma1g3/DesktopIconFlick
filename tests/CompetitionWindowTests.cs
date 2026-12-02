@@ -7,6 +7,7 @@ using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Threading;
 
 namespace DesktopIconFlick
@@ -117,7 +118,8 @@ namespace DesktopIconFlick
                 window.Show();
                 window.Activate();
                 PumpCompetition(() => window.IsActive, "test training window must be foreground");
-                Require(CursorIsFree(), "training starts with free cursor");
+                var root = (Grid)window.Content;
+                Require(root.Background == null && CursorIsFree(), "training starts without shade and with a free cursor");
                 var address = LanAddress.Available().FirstOrDefault() ?? LoopbackLan;
                 using (LanSession host = LanSession.Host(address, 0, "房主", now))
                 {
@@ -133,15 +135,18 @@ namespace DesktopIconFlick
                     PumpCompetition(() => CapturingCompetition(window), "foreground player starts at scheduled time");
                     Require(CompetitionField<TextBlock>(window, "hudKey").Text == "Esc 放弃本轮" && !CursorIsFree(),
                         "active LAN round captures cursor and labels Escape");
+                    WaitForWorkAreaInput(window, true, "active LAN round receives work area hits");
                     Face(round.Camera, round.Targets[0].Center);
                     InvokeWindow(window, "ApplyRoundInput", 0, 0, true);
                     Require(round.Hits == 1, "competition shares the gameplay shot entry point");
                     PumpCompetition(() => round.State == RoundState.Finished, "30-second LAN round completes", 35000);
                     Require(now() + LanClock.TimingTolerance >= schedule.Deadline && CursorIsFree(),
                         "scheduled deadline releases native cursor");
+                    WaitForWorkAreaInput(window, false, "work area clicks through while waiting for other scores");
                     PumpCompetition(() => now() >= schedule.Deadline, "wait for host deadline");
                     host.SubmitScore(schedule.RoundId, 0, 0);
                     PumpCompetition(() => guest.View.Snapshot.Phase == LanPhase.Results, "30-second round publishes rank");
+                    WaitForWorkAreaInput(window, false, "LAN ranking leaves the area outside the panel clickable");
                     Require(guest.View.Snapshot.Players[0].Hits == 1 && TrainingProfile.Load(profile).Best == 0,
                         "competition score ranks without updating single-player best");
 
@@ -155,6 +160,7 @@ namespace DesktopIconFlick
                     PumpCompetition(() => host.View.Snapshot.Players.Any(player => player.Status == LanPlayerStatus.Withdrew),
                         "countdown cancellation reaches the host");
                     Require(CursorIsFree() && !CapturingCompetition(window), "countdown cancellation never captures the cursor");
+                    WaitForWorkAreaInput(window, false, "countdown cancellation keeps the work area clickable");
                     Interlocked.Add(ref shift, 39);
                     PumpCompetition(() => guest.View.Snapshot.Phase == LanPhase.Results, "cancelled countdown reaches results");
 
@@ -191,6 +197,7 @@ namespace DesktopIconFlick
                             host.View.Snapshot.Players.Any(player => player.Status == reason), "input releases and reports interruption " + reason);
                         Require(CursorIsFree() && round.State == RoundState.Ready &&
                             !CompetitionField<RangeSurface>(window, "surface").Flash, "no capture or hit feedback after interruption");
+                        WaitForWorkAreaInput(window, false, "work area clicks through after " + reason);
                         Interlocked.Add(ref shift, 36);
                         PumpCompetition(() => guest.View.Snapshot.Phase == LanPhase.Results, "forfeit round resolves");
                     }
@@ -205,18 +212,41 @@ namespace DesktopIconFlick
                         "window detects host shutdown");
                     Require(CursorIsFree() && CompetitionField<TextBlock>(window, "competitionStatus").Text.Contains("比赛已取消"),
                         "room shutdown releases native cursor and cancels match");
+                    WaitForWorkAreaInput(window, false, "host closure restores work area clicks");
                 }
                 InvokeWindow(window, "LeaveCompetition");
                 var soloRound = CompetitionField<TrainingRound>(window, "round");
+                var localDpi = CompetitionField<TextBox>(window, "localDpiInput");
+                string originalDpi = localDpi.Text;
+                localDpi.Text = "invalid";
                 InvokeWindow(window, "StartOrResume");
-                Require(soloRound.State == RoundState.Active && !CursorIsFree(), "solo capture after LAN exit");
+                Require(soloRound.State == RoundState.Ready && root.Background == null && CursorIsFree(),
+                    "invalid settings leave the work area and cursor free");
+                localDpi.Text = originalDpi;
+                focusSink.Activate();
+                PumpCompetition(() => !window.IsActive, "solo window loses focus");
+                InvokeWindow(window, "StartOrResume");
+                Require(soloRound.State == RoundState.Ready && root.Background == null && CursorIsFree(),
+                    "background start leaves the work area and cursor free");
+                window.Activate();
+                PumpCompetition(() => window.IsActive, "solo window regains focus");
+                InvokeWindow(window, "StartOrResume");
+                Require(soloRound.State == RoundState.Active && root.Background != null && !CursorIsFree(),
+                    "solo start shades the work area and captures the cursor");
+                WaitForWorkAreaInput(window, true, "solo start receives work area hits");
                 EscapeTraining(window);
-                Require(soloRound.State == RoundState.Paused && CursorIsFree(), "solo Escape still pauses");
+                Require(soloRound.State == RoundState.Paused && root.Background == null && CursorIsFree(),
+                    "solo pause removes shade and frees the cursor");
+                WaitForWorkAreaInput(window, false, "work area clicks through while solo is paused");
                 InvokeWindow(window, "StartOrResume");
-                Require(soloRound.State == RoundState.Active, "solo resumes with explicit action");
+                Require(soloRound.State == RoundState.Active && root.Background != null && !CursorIsFree(),
+                    "solo resume shades the work area and captures the cursor");
+                WaitForWorkAreaInput(window, true, "solo resume receives work area hits again");
                 Interlocked.Add(ref shift, 30);
                 PumpCompetition(() => soloRound.State == RoundState.Finished && CursorIsFree(), "solo settlement releases input");
-                Console.WriteLine("Passed: foreground TCP competition, real 30-second settlement, Escape, focus loss, display invalidation, capture loss, host closure and solo recovery.");
+                Require(root.Background == null, "solo settlement removes shade");
+                WaitForWorkAreaInput(window, false, "work area clicks through after solo settlement");
+                Console.WriteLine("Passed: foreground TCP competition, real 30-second settlement, Escape, focus loss, display invalidation, capture loss, host closure, solo recovery and work area hit routing.");
             }
             finally
             {
@@ -236,6 +266,18 @@ namespace DesktopIconFlick
             host.StartRound();
             PumpCompetition(() => guest.View.Schedule != null, "desktop guest receives countdown");
             Require(CursorIsFree() && !CapturingCompetition(window), "countdown keeps native cursor free");
+            WaitForWorkAreaInput(window, false, "work area clicks through during countdown");
+        }
+
+        private static void WaitForWorkAreaInput(TrainingWindow window, bool playing, string message)
+        {
+            IntPtr handle = new WindowInteropHelper(window).Handle;
+            WindowsDesktop.Rect work = WindowsDesktop.PrimaryWorkArea();
+            PumpCompetition(() =>
+            {
+                IntPtr hit = DesktopProbe.HitWindow(work.Left + 24, work.Bottom - 25);
+                return hit != IntPtr.Zero && (hit == handle) == playing && CursorIsFree() == !playing;
+            }, message);
         }
 
         private static bool CapturingCompetition(TrainingWindow window)

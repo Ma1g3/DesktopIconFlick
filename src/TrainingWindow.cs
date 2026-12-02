@@ -25,6 +25,7 @@ namespace DesktopIconFlick
         private readonly Func<double> now;
         private readonly TrainingRound round;
         private readonly TrainingProfile profile;
+        private readonly Grid root;
         private readonly RangeSurface surface;
         private readonly TargetIcons targetIcons = new TargetIcons();
         private readonly DesktopHitSurface desktopHits;
@@ -75,7 +76,7 @@ namespace DesktopIconFlick
             Focusable = true;
             UseLayoutRounding = true;
 
-            var root = new Grid { Background = Shade, ClipToBounds = true };
+            root = new Grid { ClipToBounds = true };
             Content = root;
             desktopHits = new DesktopHitSurface(round, targetIcons, Shade);
             desktopHits.ReadObstructions = () => DesktopHitSurface.GetObstructions(source.Handle, desktopView,
@@ -446,6 +447,7 @@ namespace DesktopIconFlick
                 surface.ActualWidth <= 1 || surface.ActualHeight <= 1 ||
                 !mouse.TryAcquire(source.Handle))
                 return false;
+            root.Background = Shade;
             Cursor = Cursors.None;
             ForceCursor = true;
             Mouse.UpdateCursor();
@@ -454,6 +456,7 @@ namespace DesktopIconFlick
 
         private void ReleaseInput()
         {
+            root.Background = null;
             if (mouse.Release())
             {
                 sampledSeconds += now() - frameSampleStart;
