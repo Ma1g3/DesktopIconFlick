@@ -37,6 +37,12 @@ namespace DesktopIconFlick
             return WindowFromPoint(((long)vertical << 32) | (uint)horizontal);
         }
 
+        public static bool RaiseForHitTest(IntPtr window)
+        {
+            const uint keepBoundsAndActivation = 0x13;
+            return SetWindowPos(window, IntPtr.Zero, 0, 0, 0, 0, keepBoundsAndActivation);
+        }
+
         public static bool IsNonClickThroughLayer(IntPtr window)
         {
             const long layered = 0x00080000, transparent = 0x00000020;

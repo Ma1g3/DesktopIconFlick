@@ -23,6 +23,20 @@ $process = $null
 try {
     $work = $native.GetMethod('PrimaryWorkArea').Invoke($null, $null)
     $virtual = $native.GetMethod('VirtualScreen').Invoke($null, $null)
+    $inset = [Math]::Min(24, [int]([Math]::Min($work.Height, $work.Width) / 8))
+    $points = @(
+        @([int]($work.Left + $inset), [int]($work.Top + $inset)),
+        @([int]($work.Right - 1 - $inset), [int]($work.Top + $inset)),
+        @([int]($work.Left + $inset), [int]($work.Bottom - 1 - $inset)),
+        @([int]($work.Right - 1 - $inset), [int]($work.Bottom - 1 - $inset))
+    )
+    $center = @([int]($work.Left + $work.Width / 2), [int]($work.Top + $work.Height / 2))
+    $hit = $probe.GetMethod('HitWindow')
+    $underlay = @(foreach ($point in $points) { $hit.Invoke($null, [object[]]$point) })
+    if ($underlay -contains [IntPtr]::Zero) {
+        throw '无法找到面板外采样点的下方窗口，请在有 Explorer 的交互式桌面运行。'
+    }
+
     $process = Start-Process -FilePath $file -PassThru
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {
@@ -44,32 +58,31 @@ try {
         throw '启动后未开始训练时，光标应能遍历整个桌面。'
     }
     if (!$probe.GetMethod('IsNonClickThroughLayer').Invoke($null, [object[]]@($window))) {
-        throw '训练窗口必须是未设置点击穿透的分层窗口。'
+        throw '训练窗口应使用分层窗口的像素透明度控制鼠标命中。'
     }
-    $inset = [Math]::Min(24, [int]([Math]::Min($work.Height, $work.Width) / 8))
-    $points = @(
-        @([int]($work.Left + $inset), [int]($work.Top + $inset)),
-        @([int]($work.Right - 1 - $inset), [int]($work.Top + $inset)),
-        @([int]($work.Left + $inset), [int]($work.Bottom - 1 - $inset)),
-        @([int]($work.Right - 1 - $inset), [int]($work.Bottom - 1 - $inset))
-    )
-    $hit = $probe.GetMethod('HitWindow')
+    if (!$probe.GetMethod('RaiseForHitTest').Invoke($null, [object[]]@($window))) {
+        throw '无法将训练窗口移到前方进行鼠标命中测试。'
+    }
     do {
+        $panelHit = $hit.Invoke($null, [object[]]$center) -eq $window
         $misses = 0
-        foreach ($point in $points) {
-            if ($hit.Invoke($null, [object[]]$point) -ne $window) { $misses++ }
+        for ($index = 0; $index -lt $points.Count; $index++) {
+            if ($hit.Invoke($null, [object[]]$points[$index]) -ne $underlay[$index]) { $misses++ }
         }
-        if ($misses) { Start-Sleep -Milliseconds 100 }
-    } until (!$misses -or $clock.Elapsed.TotalSeconds -ge 10)
+        if (!$panelHit -or $misses) { Start-Sleep -Milliseconds 100 }
+    } until (($panelHit -and !$misses) -or $clock.Elapsed.TotalSeconds -ge 10)
+    if (!$panelHit) {
+        throw '启动面板中心应命中训练窗口，请确认面板未被其他窗口遮挡。'
+    }
     if ($misses) {
-        throw "未能命中叠层的 $misses 个空白采样点；请确认没有其他窗口遮挡后重试。"
+        throw "启动时有 $misses 个面板外采样点未命中原下方窗口，请确认测试期间窗口位置未变化。"
     }
     $dpi = $probe.GetMethod('GetDpiForWindow').Invoke($null, [object[]]@($window))
     $monitorCount = $native.GetMethod('MonitorCount').Invoke($null, $null)
     $refreshRate = $native.GetMethod('PrimaryRefreshRate').Invoke($null, $null)
     if ($monitorCount -lt 1) { throw '无法读取显示器数量。' }
     $refreshLabel = if ($refreshRate -gt 0) { "${refreshRate} Hz" } else { 'unknown refresh rate' }
-    Write-Output "Passed: window $($work.Width)x$($work.Height) at $dpi DPI, desktop $($virtual.Width)x$($virtual.Height) physical pixels, $monitorCount monitor(s), primary $refreshLabel, free cursor, $($points.Count) blank overlay hit-test points."
+    Write-Output "Passed: window $($work.Width)x$($work.Height) at $dpi DPI, desktop $($virtual.Width)x$($virtual.Height) physical pixels, $monitorCount monitor(s), primary $refreshLabel, free cursor, panel hit, $($points.Count) points reach underlying windows."
 }
 finally {
     if ($process) {
